@@ -695,7 +695,7 @@ module.exports = grammar({
 
     identifier: ($) => /[a-z_][a-zA-Z0-9_']*/,
     type_identifier: ($) => /[A-Z][a-zA-Z0-9_]*/,
-    integer: ($) => /-?[0-9][0-9_]*/,
+    integer: ($) => /-?(0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|[0-9][0-9_]*)/,
     float: ($) => /-?[0-9][0-9_]*\.[0-9_]+/,
     boolean: ($) => choice("true", "false"),
     unit: ($) => "()",
