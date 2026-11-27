@@ -105,6 +105,17 @@ module.exports = grammar({
     [$.argument_list, $.constructor_pattern],
     [$.extern_member, $.function_declaration],
     [$._expression, $.qualified_type],
+    [$.let_statement],
+    [$.record_pattern, $.record_literal],
+    [$.record_pattern, $.record_literal, $.block],
+    [$.record_pattern, $.record_literal, $.block, $._expression],
+    [$.record_pattern_field, $.pattern],
+    [$._expression, $.record_pattern_field],
+    [$.quote_expression],
+    [$.match_arm, $.call_expression],
+    [$.anonymous_function, $.call_expression],
+    [$.call_expression, $.let_statement],
+    [$.call_expression],
   ],
 
   extras: ($) => [/\s/, $.comment_line],
@@ -141,7 +152,11 @@ module.exports = grammar({
         $.skin_declaration,
         $.infix_declaration,
         $.module_block_declaration,
+        $.test_declaration,
       )),
+
+    test_declaration: ($) =>
+      seq("test", field("name", $.string), field("body", $.block)),
 
     // `export f :: ...`, `export type X = ...`, ...
     export_declaration: ($) =>
@@ -191,15 +206,24 @@ module.exports = grammar({
       )),
 
     // 1ML unified member block: `FormatterGolden :: { validate :: ... }`,
-    // `export RootUnit :: { ... }`
+    // `export Counter : CounterSig :: { ... }`, `Fragment :: { ... }`, `Artifact :: { ... }`
     module_block_declaration: ($) =>
-      prec.right(seq(
-        field("name", choice($.identifier, $.type_identifier)),
-        optional($.type_parameters),
+      prec.dynamic(1, prec.right(seq(
+        choice(
+          seq(
+            field("name", $.type_identifier),
+            optional($.type_parameters),
+            optional(seq(":", field("signature", choice($.type_identifier, $.generic_type, $.qualified_type, $.record_type, $.block_type)))),
+          ),
+          seq(
+            field("name", $.identifier),
+            optional($.type_parameters),
+          ),
+        ),
         "::",
         optional(seq(field("annotation", $._type), "=")),
         field("body", choice($.block, $.record_literal, $._expression)),
-      )),
+      ))),
 
     // `export default unwrap_or`
     export_default_declaration: ($) =>
@@ -243,7 +267,7 @@ module.exports = grammar({
           seq(optional(field("label", $.identifier)), ":", field("item", $.identifier)),
           $.identifier,
         )),
-        ")", "<=>", field("template", $.quote_expression)),
+        ")", "<=>", field("template", $.quote_template)),
 
     // Host interop: `extern f :: (x: T) [E] -> R = go:path.Sym`
     // Quoted qualified names: `extern "Code.run" :: (c: Code<T>). [] -> T = "__stdlib_runcode_run"`
@@ -328,10 +352,9 @@ module.exports = grammar({
         optional(field("body", $.block)),
       )),
 
-    // `where { T !: (_ -> _) }` — type-constraint block between the
-    // signature and the body.
+    // `where { T !: (_ -> _) }` or value/relational refinements `where { 0 <= i && i < Array.length(arr) }`
     constraint_block: ($) =>
-      seq("{", repeat($.type_constraint), "}"),
+      seq("{", repeat(seq(choice($.type_constraint, $._expression), optional(","))), "}"),
 
     type_constraint: ($) =>
       seq(field("subject", choice($.type_identifier, $.identifier)),
@@ -385,11 +408,19 @@ module.exports = grammar({
       ),
 
     type_declaration: ($) =>
-      seq(
-        "type",
-        field("name", $.type_identifier),
-        optional($.type_parameters),
-        optional(seq("=", field("value", $.type_value))),
+      choice(
+        seq(
+          choice("type", "newtype"),
+          field("name", $.type_identifier),
+          optional($.type_parameters),
+          optional(seq("=", field("value", $.type_value))),
+        ),
+        seq(
+          "type",
+          field("name", $.identifier),
+          "=",
+          field("value", $.type_value),
+        ),
       ),
 
     // RHS of a type binding: a plain type (incl. records), a constructor
@@ -413,12 +444,16 @@ module.exports = grammar({
       prec(PREC.CALL, seq(field("constructor", $.type_identifier),
         "(", commaSep($._type), ")")),
 
+    _record_type_member: ($) =>
+      choice(
+        seq("type", field("type_member", $.identifier)),
+        seq(optional("mut"), field("name", $.identifier), ":", field("type", $._type)),
+      ),
+
     record_type: ($) =>
       seq("{",
-        repeat(seq(optional("mut"),
-          field("name", $.identifier), ":", field("type", $._type), ",")),
-        optional(seq(optional("mut"),
-          field("name", $.identifier), ":", field("type", $._type))),
+        repeat(seq($._record_type_member, ",")),
+        optional($._record_type_member),
         optional(","),
         optional(seq("|", field("extend", $._type))),
         "}"),
@@ -584,9 +619,16 @@ module.exports = grammar({
     let_statement: ($) =>
       prec.dynamic(1, seq(
         choice("let", token(/let[*+!?&|$%^~]/), "const"),
-        optional(field("mode", choice("local", "once", "rec"))),
-        field("name", choice($.identifier, $.operator_name, $.pattern)),
+        repeat($.attribute),
+        choice(
+          seq(
+            field("mode", choice("local", "once", "unique", "rec")),
+            field("name", choice($.identifier, $.operator_name, $.pattern)),
+          ),
+          field("name", choice($.identifier, alias("rec", $.identifier), $.operator_name, $.pattern)),
+        ),
         optional(seq(":", field("annotation", $._type))),
+        optional(seq("where", field("constraints", $.constraint_block))),
         "=",
         field("value", $._expression),
       )),
@@ -602,7 +644,11 @@ module.exports = grammar({
         "->",
         // `fn (x: T) -> Ret { body }` — annotated or bare
         optional(field("return_type", $._type)),
-        field("body", choice($._expression, $.block)),
+        field("body", choice(
+          $._expression,
+          $.block,
+          prec.dynamic(2, prec.right(seq(repeat1($._statement), $._expression))),
+        )),
       ),
 
     // ============================ expressions =============================
@@ -621,6 +667,7 @@ module.exports = grammar({
         $.boolean,
         $.unit,
         $.list,
+        $.array,
         $.hole,
         $.quote_expression,
         $.splice_expression,
@@ -670,13 +717,15 @@ module.exports = grammar({
     escape_sequence: ($) => /\\([nrt0\\"']|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\})/,
 
     list: ($) => seq("[", commaSep($._expression), "]"),
+    array: ($) => seq("[|", commaSep($._expression), "|]"),
 
-    // Skin template: `<[ let $(lhs) : $(ty) = $(rhs) ]>` — statement shapes
-    // with splices; the skeleton is template atoms, not parsed code.
-    // Templates nest (`<[ fn () -> <[ … ]> ]>`): the nested form outranks
-    // atom-scanning so the inner `]>` closes the inner template.
-    quote_expression: ($) => seq("<[", repeat(choice(
-      prec(1, $.quote_expression),
+    // Multi-stage code quote: `<[ fn (x: Int) -> x + $(e) ]>` parses real
+    // Malformed syntax so inner keywords, types, calls, and splices highlight structurally.
+    quote_expression: ($) => seq("<[", repeat(choice($._expression, $._statement)), "]>"),
+
+    // Skin template: `<[ let $(lhs) : $(ty) = $(rhs) ]>` inside `skin_rule`.
+    quote_template: ($) => seq("<[", repeat(choice(
+      prec(1, $.quote_template),
       $.splice_expression,
       $.quote_atom,
     )), "]>"),
@@ -699,11 +748,17 @@ module.exports = grammar({
       field("fields", $.record_literal),
     )),
 
-    // Bracket indexing: `g.op[i]`, `args[i]`, `x[i][j]` — receivers are
-    // value chains (never a bare if/block/list), so a following `[...]`
-    // statement can't be swallowed as an index.
+    // Bracket indexing & slicing: `g.op[i]`, `xs[a..b]`, `xs[..=n]`, `xs[0, ..i, i+1]`
     index_expression: ($) =>
-      prec(PREC.CALL, seq(field("receiver", $.index_target), "[", $._expression, "]")),
+      prec(PREC.CALL, seq(field("receiver", $.index_target), "[", commaSep1($.index_item), "]")),
+
+    index_item: ($) => choice($.slice_range, $._expression),
+
+    slice_range: ($) =>
+      choice(
+        prec.left(PREC.ASSIGN, seq(field("start", $._expression), choice("..", "..="), optional(field("end", $._expression)))),
+        prec.left(PREC.ASSIGN, seq(choice("..", "..="), optional(field("end", $._expression)))),
+      ),
 
     index_target: ($) => choice(
       $.identifier,
@@ -715,37 +770,56 @@ module.exports = grammar({
       $.splice_expression,
     ),
 
-    // Application: `f(a, b)` calls, `f x y` / `op_tag OpNeg` / `EInt 0`
-    // juxtaposition, and mixed `Ctor (x) y` forms.
+    // Application: parenthesized calls `f(a, b)` / `f()(x)` and ML-style
+    // juxtaposition `Array.length args` / `EInt 0` / `Ctor (x) y`. Splitting
+    // parenthesized vs juxtaposed prevents `f(x)` from swallowing a bare
+    // identifier on the following line (`let _ = Diag(...)\n  spec`).
     call_expression: ($) =>
-      prec.left(PREC.CALL, seq(
-        field("function", choice(
-          $.identifier,
-          $.type_identifier,
-          $.ufcs_expression,
-          $.call_expression,
-          $.parenthesized_expression,
-          $.index_expression,
-          $.anonymous_function,
-          $.splice_expression,
-          $.deref_expression,
-          $.poly_variant,
-          // operator section applied to a tuple: `(>>=)(m, f)`
-          $.operator_name,
+      choice(
+        prec.left(PREC.CALL, seq(
+          field("function", choice(
+            $.identifier,
+            $.type_identifier,
+            $.ufcs_expression,
+            $.call_expression,
+            $.parenthesized_expression,
+            $.index_expression,
+            $.anonymous_function,
+            $.splice_expression,
+            $.deref_expression,
+            $.poly_variant,
+            // operator section applied to a tuple: `(>>=)(m, f)`
+            $.operator_name,
+          )),
+          repeat1(choice($.argument_list, $.unit)),
         )),
-        repeat1(choice(
-          $.argument_list,
-          field("arg", choice($.identifier, $.type_identifier, $.integer,
-            $.float, $.string, $.boolean, $.unit)),
-        )))),
+        prec.dynamic(-1, prec.left(PREC.CALL, seq(
+          field("function", choice(
+            $.identifier,
+            $.type_identifier,
+            $.ufcs_expression,
+            $.parenthesized_expression,
+            $.index_expression,
+            $.splice_expression,
+            $.deref_expression,
+            $.poly_variant,
+            $.operator_name,
+          )),
+          repeat1(field("arg", choice(
+            $.identifier, $.type_identifier, $.integer,
+            $.float, $.string, $.boolean, $.parenthesized_expression,
+          ))),
+        ))),
+      ),
 
     argument_list: ($) => seq("(", commaSep($._expression), ")"),
 
-    // `r.method(x)`, field chains `res.red.green_id`, index access `args.(i)`, `Pkg.Ctor(x)`
+    // `r.method`, field chains `res.red.green_id`, index access `args.(i)`, `Pkg.Ctor`
+    // Calls (`r.method(x)`, `Array.make(4, 0)`) wrap `ufcs_expression` in `call_expression`.
     ufcs_expression: ($) =>
       prec.right(PREC.CALL, seq(field("receiver", $._expression), ".",
         choice(
-          seq(field("method", choice($.identifier, $.type_identifier)), optional($.argument_list)),
+          field("method", choice($.identifier, $.type_identifier)),
           $.argument_list,
         ))),
 
@@ -800,8 +874,8 @@ module.exports = grammar({
 
     match_arm: ($) =>
       seq("|", field("pattern", $.pattern),
-        optional(seq("if", field("guard", $._expression))),
-        "->", field("body", choice($._expression, prec.right(seq(repeat1($._statement), $._expression))))),
+        optional(seq(choice("if", "when"), field("guard", $._expression))),
+        "->", field("body", choice($._expression, prec.dynamic(2, prec.right(seq(repeat1($._statement), $._expression)))))),
 
     if_expression: ($) =>
       choice(
@@ -828,9 +902,9 @@ module.exports = grammar({
         "try",
         field("body", $._expression),
         "with",
-        optional("{"),
+        "{",
         repeat1($.handler_arm),
-        optional("}"),
+        "}",
       ),
 
     handler_arm: ($) =>
@@ -858,7 +932,7 @@ module.exports = grammar({
           field("value", $.pattern),
         ),
         "->",
-        field("body", $._expression),
+        field("body", choice($._expression, prec.dynamic(2, prec.right(seq(repeat1($._statement), $._expression))))),
       ),
 
     // Block bodies hold statements/expressions plus member declarations
@@ -874,23 +948,24 @@ module.exports = grammar({
         $.module_block_declaration,
         $.export_declaration,
         $.export_star_declaration,
+        $.test_declaration,
         $.attribute,
       )),
       "}"),
 
-    // `{ op: node.op }`, `{ a.b.c = 0, ... }`, shorthand `{ file_id: }` —
-    // field separators are commas or just whitespace.
+    // `{ op = node.op }`, `{ a.b.c = 0, ... }` — record literals use `=` exclusively
+    // so `:` stays tightly reserved for type annotations and type constructs.
     record_literal: ($) => seq("{",
       optional(","),
       repeat(seq(
         field("name", seq($.identifier, repeat(seq(".", $.identifier)))),
-        choice(":", "="),
+        "=",
         field("value", $._expression),
         ",",
       )),
       optional(seq(
         field("name", seq($.identifier, repeat(seq(".", $.identifier)))),
-        choice(":", "="),
+        "=",
         field("value", $._expression),
       )),
       optional(","),
@@ -927,7 +1002,22 @@ module.exports = grammar({
         $.constructor_pattern,
         $.poly_variant,
         $.tuple_pattern,
+        $.record_pattern,
         $.or_pattern,
+      ),
+
+    record_pattern: ($) =>
+      seq(
+        "{",
+        commaSep(choice($.record_pattern_field, "..")),
+        optional(","),
+        "}",
+      ),
+
+    record_pattern_field: ($) =>
+      seq(
+        field("name", $.identifier),
+        optional(seq("=", field("pattern", $.pattern))),
       ),
 
     juxtaposed_pattern: ($) =>
@@ -967,6 +1057,8 @@ module.exports = grammar({
 
     _type: ($) =>
       choice(
+        $.forall_type,
+        $.rec_type,
         $.qualified_type,
         $.type_identifier,
         $.type_variable,
@@ -981,6 +1073,24 @@ module.exports = grammar({
         $.local_type,
         $.mode_type,
       ),
+
+    // Equi-recursive type: `rec a. { head: Int, tail: () [] -> a }`
+    rec_type: ($) =>
+      prec.right(PREC.ASSIGN, seq(
+        "rec",
+        field("param", choice($.identifier, $.type_identifier)),
+        ".",
+        field("body", $._type),
+      )),
+
+    // Rank-N polymorphic type: `forall A. A -> A`, `forall A B. (A -> B) -> F<A> -> F<B>`
+    forall_type: ($) =>
+      prec.right(PREC.ASSIGN, seq(
+        "forall",
+        repeat1(seq(field("param", $.type_identifier), optional(","))),
+        ".",
+        field("body", $._type),
+      )),
 
     // 1ML block type: `{ run :: (x: Int) [] -> Int [] }` — member signatures.
     block_type: ($) =>

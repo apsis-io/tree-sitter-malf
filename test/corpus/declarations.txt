@@ -303,11 +303,10 @@ export tap<T> :: (opt: Option<T>). (@local f: T -> Unit) -> Option<T> {
           (type_identifier))
         body: (block
           (call_expression
-            function: (call_expression
-              function: (identifier)
-              (argument_list
-                (integer)))
-            arg: (identifier)))))))
+            function: (identifier)
+            (argument_list
+              (integer)))
+          (identifier))))))
 
 ==================
 ufcs chains and index access
@@ -349,15 +348,16 @@ main :: (args: Array<String>) -> Unit {
         (let_statement
           name: (identifier)
           value: (binary_expression
-            (ufcs_expression
-              receiver: (call_expression
-                function: (ufcs_expression
-                  receiver: (ufcs_expression
-                    receiver: (identifier)
+            (call_expression
+              function: (ufcs_expression
+                receiver: (call_expression
+                  function: (ufcs_expression
+                    receiver: (ufcs_expression
+                      receiver: (identifier)
+                      method: (identifier))
                     method: (identifier))
-                  method: (identifier))
-                arg: (type_identifier))
-              method: (identifier)
+                  arg: (type_identifier))
+                method: (identifier))
               (argument_list
                 (call_expression
                   function: (identifier)
@@ -495,7 +495,7 @@ f :: (v: V) [] -> Int {
           value: (try_expression
             body: (call_expression
               function: (identifier)
-              arg: (unit))
+              (unit))
             (handler_arm
               value: (pattern
                 (identifier))
@@ -551,7 +551,7 @@ skin c <=> Ast {
         (identifier)
         item: (identifier)
         (string)
-        template: (quote_expression
+        template: (quote_template
           (quote_atom)
           (splice_expression
             (identifier))
@@ -983,8 +983,274 @@ newlines and "quotes"`
           name: (identifier)
           value: (raw_string))
         (call_expression
-          function: (call_expression
-            function: (type_identifier)
+          function: (type_identifier)
+          (argument_list
+            (integer)))
+        (identifier)))))
+
+================================================================================
+Test blocks, slicing, record destructuring, indexed assign, and MSP quotes
+================================================================================
+
+test "modern syntax" {
+  let rec = { a = 1, b = 2 }
+  let @once { a, b = x, .. } = rec
+  let arr = Array.make(4, 0)
+  arr[0] <- a + x
+  let s = arr[0..2]
+  let m = arr[0, ..2, 3]
+  let q = <[ fn (n: Int) -> n + $(1) ]>.supercompile().run()
+  match rec {
+  | { a = 1, b, .. } -> b == 2 && q(1) == 2
+  | _ -> false
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (test_declaration
+      name: (string)
+      body: (block
+        (let_statement
+          name: (identifier)
+          value: (record_literal
+            name: (identifier)
+            value: (integer)
+            name: (identifier)
+            value: (integer)))
+        (let_statement
+          (attribute
+            (identifier))
+          name: (pattern
+            (record_pattern
+              (record_pattern_field
+                name: (identifier))
+              (record_pattern_field
+                name: (identifier)
+                pattern: (pattern
+                  (identifier)))))
+          value: (identifier))
+        (let_statement
+          name: (identifier)
+          value: (call_expression
+            function: (ufcs_expression
+              receiver: (type_identifier)
+              method: (identifier))
             (argument_list
+              (integer)
+              (integer))))
+        (assignment
+          target: (index_expression
+            receiver: (index_target
+              (identifier))
+            (index_item
               (integer)))
-          arg: (identifier))))))
+          value: (binary_expression
+            (identifier)
+            (identifier)))
+        (let_statement
+          name: (identifier)
+          value: (index_expression
+            receiver: (index_target
+              (identifier))
+            (index_item
+              (slice_range
+                start: (integer)
+                end: (integer)))))
+        (let_statement
+          name: (identifier)
+          value: (index_expression
+            receiver: (index_target
+              (identifier))
+            (index_item
+              (integer))
+            (index_item
+              (slice_range
+                end: (integer)))
+            (index_item
+              (integer))))
+        (let_statement
+          name: (identifier)
+          value: (call_expression
+            function: (ufcs_expression
+              receiver: (call_expression
+                function: (ufcs_expression
+                  receiver: (quote_expression
+                    (anonymous_function
+                      (parameter_list
+                        name: (identifier)
+                        type: (type_identifier))
+                      body: (binary_expression
+                        (identifier)
+                        (splice_expression
+                          (integer)))))
+                  method: (identifier))
+                (unit))
+              method: (identifier))
+            (unit)))
+        (match_expression
+          scrutinee: (identifier)
+          (match_arm
+            pattern: (pattern
+              (record_pattern
+                (record_pattern_field
+                  name: (identifier)
+                  pattern: (pattern
+                    (integer)))
+                (record_pattern_field
+                  name: (identifier))))
+            body: (binary_expression
+              (binary_expression
+                (identifier)
+                (integer))
+              (binary_expression
+                (call_expression
+                  function: (identifier)
+                  (argument_list
+                    (integer)))
+                (integer))))
+          (match_arm
+            pattern: (pattern
+              (wildcard_pattern))
+            body: (boolean)))))))
+
+==================
+1ML sealed modules, Rank-N forall, HKT, value refinements, and fragments
+==================
+
+export Counter : CounterSig :: {
+  inc :: (x: Int) [] -> Int { x + 1 }
+}
+
+apply_poly :: (f: forall A. A -> A) (x: Int) [] -> Int {
+  f(x)
+}
+
+map_box :: (f: A -> B) (xs: F<A>) [] -> F<B> {
+  xs
+}
+
+safe_get :: (arr: Array<Int>) (i: Int) [] -> Int where { 0 <= i && i < Array.length(arr) } {
+  let pos: Int where { pos > 0 } = 5
+  arr[i] + pos
+}
+
+Fragment :: {
+  provides :: () [] -> String { "std:http" }
+}
+
+---
+
+(source_file
+  (declaration
+    (export_declaration
+      decl: (module_block_declaration
+        name: (type_identifier)
+        signature: (type_identifier)
+        body: (block
+          (function_declaration
+            name: (identifier)
+            (parameter_list
+              name: (identifier)
+              type: (type_identifier))
+            effects: (effect_row)
+            return_type: (type_identifier)
+            body: (block
+              (binary_expression
+                (identifier)
+                (integer))))))))
+  (declaration
+    (function_declaration
+      name: (identifier)
+      (parameter_list
+        name: (identifier)
+        type: (forall_type
+          param: (type_identifier)
+          body: (effect_arrow_type
+            (type_identifier)
+            return: (type_identifier))))
+      (parameter_list
+        name: (identifier)
+        type: (type_identifier))
+      effects: (effect_row)
+      return_type: (type_identifier)
+      body: (block
+        (call_expression
+          function: (identifier)
+          (argument_list
+            (identifier))))))
+  (declaration
+    (function_declaration
+      name: (identifier)
+      (parameter_list
+        name: (identifier)
+        type: (effect_arrow_type
+          (type_identifier)
+          return: (type_identifier)))
+      (parameter_list
+        name: (identifier)
+        type: (generic_type
+          constructor: (type_identifier)
+          (type_identifier)))
+      effects: (effect_row)
+      return_type: (generic_type
+        constructor: (type_identifier)
+        (type_identifier))
+      body: (block
+        (identifier))))
+  (declaration
+    (function_declaration
+      name: (identifier)
+      (parameter_list
+        name: (identifier)
+        type: (generic_type
+          constructor: (type_identifier)
+          (type_identifier)))
+      (parameter_list
+        name: (identifier)
+        type: (type_identifier))
+      effects: (effect_row)
+      return_type: (type_identifier)
+      constraints: (constraint_block
+        (binary_expression
+          (binary_expression
+            (integer)
+            (identifier))
+          (binary_expression
+            (identifier)
+            (call_expression
+              function: (ufcs_expression
+                receiver: (type_identifier)
+                method: (identifier))
+              (argument_list
+                (identifier))))))
+      body: (block
+        (let_statement
+          name: (identifier)
+          annotation: (type_identifier)
+          constraints: (constraint_block
+            (binary_expression
+              (identifier)
+              (integer)))
+          value: (integer))
+        (binary_expression
+          (index_expression
+            receiver: (index_target
+              (identifier))
+            (index_item
+              (identifier)))
+          (identifier)))))
+  (declaration
+    (module_block_declaration
+      name: (type_identifier)
+      body: (block
+        (function_declaration
+          name: (identifier)
+          (parameter_list
+            (unit))
+          effects: (effect_row)
+          return_type: (type_identifier)
+          body: (block
+            (string)))))))
