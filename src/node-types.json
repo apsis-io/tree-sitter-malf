@@ -11290,6 +11290,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "block_type",
           "named": true
         },

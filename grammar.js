@@ -459,7 +459,7 @@ module.exports = grammar({
         "}"),
 
     type_variant: ($) =>
-      prec.right(seq("|", field("name", $.type_identifier),
+      prec.right(seq("|", repeat($.attribute), field("name", $.type_identifier),
         // constructor args, then an optional `::` full signature or a bare
         // `: Index` GADT index annotation — both may appear together
         // (`| Conn(Int) : Conn<S>`)
@@ -481,6 +481,7 @@ module.exports = grammar({
     gadt_variant: ($) =>
       prec(1, seq(
         "|",
+        repeat($.attribute),
         field("name", choice($.type_identifier, $.identifier)),
         optional($.type_parameters),
         optional($.attribute),

@@ -3316,6 +3316,13 @@
             "value": "|"
           },
           {
+            "type": "REPEAT",
+            "content": {
+              "type": "SYMBOL",
+              "name": "attribute"
+            }
+          },
+          {
             "type": "FIELD",
             "name": "name",
             "content": {
@@ -3471,6 +3478,13 @@
           {
             "type": "STRING",
             "value": "|"
+          },
+          {
+            "type": "REPEAT",
+            "content": {
+              "type": "SYMBOL",
+              "name": "attribute"
+            }
           },
           {
             "type": "FIELD",
