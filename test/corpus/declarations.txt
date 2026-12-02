@@ -416,8 +416,9 @@ f :: (v: V) [] -> Int {
   | A | B(_) -> 1
   | StagedEffect(_, _, _) -> 2
   | (X, _) | (_, X) -> 3
-  | [h, ... rest] -> 4
-  | _ -> 5
+  | [h, ..rest] -> 4
+  | [..init, last] -> 5
+  | _ -> 6
   }
   let res = try t() with {
   | v -> v
@@ -483,7 +484,17 @@ f :: (v: V) [] -> Int {
               (list_pattern
                 (pattern
                   (identifier))
-                rest: (pattern
+                (rest_pattern
+                  rest: (pattern
+                    (identifier)))))
+            body: (integer))
+          (match_arm
+            pattern: (pattern
+              (list_pattern
+                (rest_pattern
+                  rest: (pattern
+                    (identifier)))
+                (pattern
                   (identifier))))
             body: (integer))
           (match_arm
@@ -651,10 +662,10 @@ Recursive bindings, let-bound ifs, index receivers
 ================================================================================
 
 f :: () [] -> Int {
-  let rec eval_list = fn (terms: List<T>) -> Option<List<Int>> {
+  let eval_list = fn (terms: List<T>) -> Option<List<Int>> {
     match terms {
     | [] -> Some([])
-    | (t: T) (rest: List<T>) -> eval_list(rest)
+    | [t, ..rest] -> eval_list(rest)
     }
   }
   let sum = if c {
@@ -703,18 +714,12 @@ f :: () [] -> Int {
                       (list))))
                 (match_arm
                   pattern: (pattern
-                    (juxtaposed_pattern
-                      (typed_pattern
-                        pat: (pattern
-                          (identifier))
-                        type: (type_identifier))
+                    (list_pattern
                       (pattern
-                        (typed_pattern
-                          pat: (pattern
-                            (identifier))
-                          type: (generic_type
-                            constructor: (type_identifier)
-                            (type_identifier))))))
+                        (identifier))
+                      (rest_pattern
+                        rest: (pattern
+                          (identifier)))))
                   body: (call_expression
                     function: (identifier)
                     (argument_list
@@ -1254,3 +1259,54 @@ Fragment :: {
           return_type: (type_identifier)
           body: (block
             (string)))))))
+
+================================================================================
+Comments adjacent to operators, block comments, and char literals
+================================================================================
+
+/* leading block comment */
+f :: (x: Int) [] -> Char {
+  let y =/* inline block */x+// trailing line comment
+    1
+  let c = 'a'
+  match y {
+    // commented arm: | 0 -> 'z'
+    | 1 -> c
+    | _ -> 'b'
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment_block)
+  (declaration
+    (function_declaration
+      name: (identifier)
+      (parameter_list
+        name: (identifier)
+        type: (type_identifier))
+      effects: (effect_row)
+      return_type: (type_identifier)
+      body: (block
+        (let_statement
+          name: (identifier)
+          (comment_block)
+          value: (binary_expression
+            (identifier)
+            (comment_line)
+            (integer)))
+        (let_statement
+          name: (identifier)
+          value: (char))
+        (match_expression
+          scrutinee: (identifier)
+          (comment_line)
+          (match_arm
+            pattern: (pattern
+              (integer))
+            body: (identifier))
+          (match_arm
+            pattern: (pattern
+              (wildcard_pattern))
+            body: (char)))))))

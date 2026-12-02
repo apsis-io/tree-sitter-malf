@@ -44,28 +44,29 @@ module.exports = grammar({
     [$.block_type, $.record_literal],
     [$._expression, $.type_variable],
     [$.record_literal, $.block],
+    [$.constraint_block, $.block],
+    [$.constraint_block, $.block, $.record_literal],
+    [$.function_declaration, $.index_target],
+    [$._expression, $.negative_integer],
     [$.record_literal, $.block, $._expression],
     [$.function_declaration, $.module_block_declaration, $._expression],
     [$.argument_list, $.tuple_expression],
     [$.parameter_list, $.tuple_type],
-    [$.cons_expression, $.function_declaration],
-    [$.cons_expression, $.module_block_declaration],
-    [$.cons_expression, $.extern_declaration],
-    [$.cons_expression, $.effect_declaration],
-    [$.cons_expression, $.infix_declaration],
     [$.operator_name, $._expression],
     [$.operator_name, $._expression, $.pattern],
+    [$.operator_name, $._section_operator],
+    [$.operator_name, $.hole],
     [$._expression, $.pattern, $.constructor_pattern],
     [$.function_declaration, $._expression],
     [$.module_block_declaration, $.function_declaration, $._expression],
     [$.module_block_declaration, $.function_declaration, $._expression, $.block_type],
     [$.function_declaration, $.block_type, $._expression],
     [$.function_declaration, $.block_type],
-    [$.pattern, $.juxtaposed_pattern],
     [$.constructor_pattern],
     // trailing commas: keep the comma-shift and the close-early paths alive
     [$.record_type, $.record_literal],
     [$.record_type],
+    [$._record_type_member, $.block],
     [$.record_literal],
     // `{ x.f… }`: a dotted name may open a record entry (`x.f: 0`) or a UFCS
     // expression inside a block (`x.f()`); the `:`/`=` separator decides.
@@ -85,8 +86,6 @@ module.exports = grammar({
     [$.index_target, $.pattern],
     [$.index_target, $.pattern, $.constructor_pattern],
     [$._expression, $.quote_expression],
-    [$.ellipsis, $.list_pattern, $.pattern, $.juxtaposed_pattern],
-    [$.ellipsis, $.list_pattern],
     [$.module_block_declaration, $._expression],
     [$._expression, $._statement],
     [$.pattern, $.constructor_pattern],
@@ -118,7 +117,7 @@ module.exports = grammar({
     [$.call_expression],
   ],
 
-  extras: ($) => [/\s/, $.comment_line],
+  extras: ($) => [/\s/, $.comment_line, $.comment_block],
 
   rules: {
     source_file: ($) => repeat($._item),
@@ -347,7 +346,7 @@ module.exports = grammar({
         "->",
         field("return_type", $._type),
         optional(field("return_effects", $.effect_row)),
-        optional(seq("where", field("constraints", $.constraint_block))),
+        optional(seq("where", field("constraints", choice($.constraint_block, $.binary_expression, $.call_expression, $.unary_expression, $.identifier, $.parenthesized_expression)))),
         optional(seq("=", field("body_expr", choice($.extern_target, $._expression)))),
         optional(field("body", $.block)),
       )),
@@ -362,14 +361,16 @@ module.exports = grammar({
 
     operator_name: ($) =>
       seq("(", choice(
-        token(choice("+", "-", "*", "/", "%", "^", "==", "!=",
-          "<", ">", "<=", ">=", "&&", "||", "|>", "<=>", "<~", "~>", "<~>",
-          "<|>", "??", "-.", "!", "~", "**", "*.", "/.", "+.", "-.", "++", "@", "<+>", "<->",
-          "<*>", "<$>", "::", ":=", "<-", "<<", "<<=", "<==", "<>", "=>>", ">>", ">>=",
-          "<=<", ">=>", "|",
-          ">>>", "|>>", "=",
+        "+", "-", "*", "/", "%", "^", "==", "!=", "?",
+        "<", ">", "<=", ">=", "&&", "||", "|>", "<|", "<=>", "<~", "~>",
+        "<<", ">>", ">>>", "**", "!", "~", "mod", "lsl", "asr", "lsr", "land", "lor", "lxor",
+        "::", ":=", "<-", "|", "=",
+        token(choice("<~>", "<|>", "??", "-.", "*.", "/.", "+.", "++", "@", "<+>", "<->",
+          "<*>", "<$>", "<<=", "<==", "<>", "=>>", ">>=", "<=<", ">=>", "|>>",
           // Single-sigil let operator: `(let*)`, `(let+)`, `(let!)`, `(let?)`, etc.
-          token(/let[*+!?&|$%^~]/))),
+          /let[*+!?&|$%^~]/)),
+        // dynamic user-defined symbolic operators: `(>>#>)`, `(<+>)`, etc.
+        $.dynamic_operator,
         // word operator sections: `(not)`, `(deref)`
         $.identifier,
       ), ")"),
@@ -383,7 +384,7 @@ module.exports = grammar({
           "(",
           commaSep(
             choice(
-              seq(repeat($.attribute), optional("local"), field("name", choice($.identifier, $.type_identifier)), ":", field("type", $._type)),
+              seq(repeat($.attribute), optional("local"), field("name", choice($.identifier, $.type_identifier)), ":", field("type", $._type), optional(seq("where", field("constraints", choice($.constraint_block, $._expression))))),
               field("type", $._type),
             ),
           ),
@@ -447,7 +448,7 @@ module.exports = grammar({
     _record_type_member: ($) =>
       choice(
         seq("type", field("type_member", $.identifier)),
-        seq(optional("mut"), field("name", $.identifier), ":", field("type", $._type)),
+        seq(repeat($.attribute), optional("mut"), field("name", $.identifier), ":", field("type", $._type)),
       ),
 
     record_type: ($) =>
@@ -524,9 +525,28 @@ module.exports = grammar({
 
     parenthesized_expression: ($) => seq("(", $._expression, ")"),
 
+    _section_operator: ($) => choice(
+      "+", "-", "*", "/", "%", "^", "==", "!=", "<", ">", "<=", ">=",
+      "&&", "||", "|>", "<|", "<~", "~>", "<=>", "<<", ">>", ">>>", "**",
+      "mod", "lsl", "asr", "lsr", "land", "lor", "lxor",
+      $.dynamic_operator,
+    ),
+
+    operator_section: ($) => prec.dynamic(-1, choice(
+      seq("(", field("op", $._section_operator), ")"),
+      seq("(", field("op", $._section_operator), field("right", $._expression), ")"),
+      seq("(", field("left", $._expression), field("op", $._section_operator), ")"),
+    )),
+
     arrow_block: ($) => seq("{", "->", $._expression, "}"),
 
     question_postfix: ($) => prec(PREC.UNARY, seq($._expression, "?")),
+
+    dynamic_postfix_expression: ($) =>
+      prec.dynamic(-2, prec.right(PREC.ASSIGN - 1, seq(
+        field("operand", $._expression),
+        field("op", $.dynamic_operator),
+      ))),
 
     interface_declaration: ($) =>
       seq("interface", field("name", choice($.type_identifier, $.wit_word)),
@@ -623,13 +643,13 @@ module.exports = grammar({
         repeat($.attribute),
         choice(
           seq(
-            field("mode", choice("local", "once", "unique", "rec")),
+            field("mode", choice("local", "once", "unique")),
             field("name", choice($.identifier, $.operator_name, $.pattern)),
           ),
-          field("name", choice($.identifier, alias("rec", $.identifier), $.operator_name, $.pattern)),
+          field("name", choice($.identifier, $.operator_name, $.pattern)),
         ),
         optional(seq(":", field("annotation", $._type))),
-        optional(seq("where", field("constraints", $.constraint_block))),
+        optional(seq("where", field("constraints", choice($.constraint_block, $.binary_expression, $.call_expression, $.unary_expression, $.identifier, $.parenthesized_expression)))),
         "=",
         field("value", $._expression),
       )),
@@ -675,8 +695,8 @@ module.exports = grammar({
         $.ufcs_expression,
         $.call_expression,
         $.parenthesized_expression,
+        $.operator_section,
         $.deref_expression,
-        $.cons_expression,
         $.binary_expression,
         $.assignment,
         $.match_expression,
@@ -684,6 +704,7 @@ module.exports = grammar({
         $.try_expression,
         $.record_update_expression,
         $.dynamic_binary_expression,
+        $.dynamic_postfix_expression,
         $.block,
         $.arrow_block,
         $.question_postfix,
@@ -696,8 +717,8 @@ module.exports = grammar({
 
     identifier: ($) => /[a-z_][a-zA-Z0-9_']*/,
     type_identifier: ($) => /[A-Z][a-zA-Z0-9_]*/,
-    integer: ($) => /-?(0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|[0-9][0-9_]*)/,
-    float: ($) => /-?[0-9][0-9_]*\.[0-9_]+/,
+    integer: ($) => /(0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|[0-9][0-9_]*)/,
+    float: ($) => /[0-9][0-9_]*\.[0-9_]+/,
     boolean: ($) => choice("true", "false"),
     unit: ($) => "()",
     hole: ($) => choice("?", /\?[a-zA-Z_][a-zA-Z0-9_]*/),
@@ -717,7 +738,8 @@ module.exports = grammar({
     _string_content: ($) => token(prec(PREC.STRING, /[^\n"\\]+/)),
     escape_sequence: ($) => /\\([nrt0\\"']|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\})/,
 
-    list: ($) => seq("[", commaSep($._expression), "]"),
+    list: ($) => seq("[", commaSep(choice($.spread_expression, $._expression)), optional(","), "]"),
+    spread_expression: ($) => prec.dynamic(-2, seq("..", $._expression)),
     array: ($) => seq("[|", commaSep($._expression), "|]"),
 
     // Multi-stage code quote: `<[ fn (x: Int) -> x + $(e) ]>` parses real
@@ -789,8 +811,9 @@ module.exports = grammar({
             $.splice_expression,
             $.deref_expression,
             $.poly_variant,
-            // operator section applied to a tuple: `(>>=)(m, f)`
+            // operator section applied to a tuple: `(>>=)(m, f)`, `(+ 1)(41)`, `(10 -)(3)`
             $.operator_name,
+            $.operator_section,
           )),
           repeat1(choice($.argument_list, $.unit)),
         )),
@@ -805,10 +828,11 @@ module.exports = grammar({
             $.deref_expression,
             $.poly_variant,
             $.operator_name,
+            $.operator_section,
           )),
           repeat1(field("arg", choice(
             $.identifier, $.type_identifier, $.integer,
-            $.float, $.string, $.boolean, $.parenthesized_expression,
+            $.float, $.string, $.char, $.boolean, $.parenthesized_expression,
           ))),
         ))),
       ),
@@ -824,15 +848,10 @@ module.exports = grammar({
           $.argument_list,
         ))),
 
-    cons_expression: ($) =>
-      prec.right(
-        PREC.CONS,
-        seq(field("head", $._expression), "::", field("tail", $._expression)),
-      ),
-
     binary_expression: ($) =>
       choice(
         prec.left(PREC.PIPE, seq($._expression, choice("|>", "<~", "~>", "<=>"), $._expression)),
+        prec.right(PREC.PIPE, seq($._expression, "<|", $._expression)),
         prec.left(PREC.OR, seq($._expression, "||", $._expression)),
         prec.left(PREC.SHIFT, seq($._expression, choice("<<", ">>", ">>>", "lsl", "asr", "lsr", "land", "lor", "lxor"), $._expression)),
         prec.left(PREC.AND, seq($._expression, "&&", $._expression)),
@@ -853,7 +872,13 @@ module.exports = grammar({
         field("right", $._expression),
       ))),
 
-    dynamic_operator: ($) => token(/[+\-*\/%<>=!&|~^?@.]+/),
+    // Non-empty run of operator symbols containing neither `//` nor `/*` and
+    // never ending with a bare `/` after another symbol, so comments adjacent
+    // to operators (`x+//note`, `=/*note*/`) are never swallowed as operators.
+    dynamic_operator: ($) => token(choice(
+      repeat1(choice(/[+\-*%<>=!&|~^?@$#.]/, seq("/", /[+\-%<>=!&|~^?@$#.]/))),
+      "/",
+    )),
 
     assignment: ($) =>
       prec.right(
@@ -973,7 +998,7 @@ module.exports = grammar({
       "}"),
 
     unary_expression: ($) =>
-      prec.left(PREC.UNARY + 1, seq(choice("!", "-"), $._expression)),
+      prec.left(PREC.UNARY + 1, seq(choice("!", "-", "~"), $._expression)),
 
     tuple_expression: ($) =>
       prec(-1, seq("(", $._expression, repeat1(seq(",", $._expression)), ")")),
@@ -990,6 +1015,8 @@ module.exports = grammar({
         $.wildcard_pattern,
         $.boolean,
         $.integer,
+        $.negative_integer,
+        $.char,
         $.string,
         $.raw_string,
         $.unit,
@@ -997,8 +1024,6 @@ module.exports = grammar({
         $.identifier,
         $.type_identifier,
         $.list_pattern,
-        $.cons_pattern,
-        $.juxtaposed_pattern,
         $.typed_pattern,
         $.constructor_pattern,
         $.poly_variant,
@@ -1021,22 +1046,16 @@ module.exports = grammar({
         optional(seq("=", field("pattern", $.pattern))),
       ),
 
-    juxtaposed_pattern: ($) =>
-      prec.right(seq(choice($.tuple_pattern, $.typed_pattern), $.pattern)),
-
     // `| A | B -> x` — alternatives share the arm bar.
     or_pattern: ($) => prec.right(seq(field("left", $.pattern), "|", field("right", $.pattern))),
 
     tuple_pattern: ($) => seq("(", commaSep($.pattern), ")"),
 
     wildcard_pattern: ($) => "_",
-    // `[a, b]`, `[h, ... rest]` — the rest element spreads the tail.
-    list_pattern: ($) => seq("[",
-      optional(commaSep($.pattern)),
-      optional(seq(",", "...", field("rest", $.pattern))),
-      optional($.pattern),
-      "]"),
-    cons_pattern: ($) => prec.right(PREC.CONS, seq(field("head", $.pattern), "::", field("tail", $.pattern))),
+    negative_integer: ($) => seq("-", $.integer),
+    // `[a, b]`, `[h, ..t]`, `[..init, last]`, `[first, ..mid, last]`, `[..]`
+    list_pattern: ($) => seq("[", commaSep(choice($.rest_pattern, $.pattern)), optional(","), "]"),
+    rest_pattern: ($) => prec.right(seq("..", optional(field("rest", $.pattern)))),
     typed_pattern: ($) =>
       prec(PREC.UNARY, seq("(", field("pat", $.pattern), ":", field("type", $._type), ")")),
     constructor_pattern: ($) =>
@@ -1059,7 +1078,6 @@ module.exports = grammar({
     _type: ($) =>
       choice(
         $.forall_type,
-        $.rec_type,
         $.qualified_type,
         $.type_identifier,
         $.type_variable,
@@ -1074,15 +1092,6 @@ module.exports = grammar({
         $.local_type,
         $.mode_type,
       ),
-
-    // Equi-recursive type: `rec a. { head: Int, tail: () [] -> a }`
-    rec_type: ($) =>
-      prec.right(PREC.ASSIGN, seq(
-        "rec",
-        field("param", choice($.identifier, $.type_identifier)),
-        ".",
-        field("body", $._type),
-      )),
 
     // Rank-N polymorphic type: `forall A. A -> A`, `forall A B. (A -> B) -> F<A> -> F<B>`
     forall_type: ($) =>
@@ -1142,10 +1151,11 @@ module.exports = grammar({
 
     mode_type: ($) => prec.right(PREC.UNARY, seq(
       choice("unique", "once", "many", "aliased", "global", "lazy",
-        "portable", "frozen", "shared", "contended"),
+        "portable", "frozen", "shared", "contended", "secret"),
       $._type)),
 
     comment_line: ($) => token(prec(PREC.COMMENT, seq("//", /[^\n]*/))),
+    comment_block: ($) => token(prec(PREC.COMMENT, seq("/*", /[^*]*\*+([^/*][^*]*\*+)*/, "/"))),
   },
 });
 
