@@ -114,7 +114,13 @@ module.exports = grammar({
     [$.match_arm, $.call_expression],
     [$.anonymous_function, $.call_expression],
     [$.call_expression, $.let_statement],
+    [$._expression, $.call_expression],
+    [$.extern_target, $._expression, $.call_expression],
     [$.call_expression],
+    [$._expression, $._dep_atom],
+    [$._type, $._dep_atom],
+    [$._type, $._union_atom],
+    [$._anon_return_type, $._expression],
   ],
 
   extras: ($) => [/\s/, $.comment_line, $.comment_block],
@@ -189,7 +195,7 @@ module.exports = grammar({
         choice("prefix", "infix", "infixl", "infixr", "infixc", "postfix"),
         optional(seq(field("label", $.identifier), ":", field("label_kind", choice($.identifier, $.operator_name, "prefix", "infix", "infixl", "infixr", "infixc", "postfix")))),
         optional(choice($.integer, $.prec_ref_group)),
-        field("op", $.operator_name),
+        field("op", choice($.operator_name, $.dynamic_operator)),
         optional(
           seq(
             "::",
@@ -203,6 +209,15 @@ module.exports = grammar({
           ),
         ),
       )),
+
+    // Block-local fixity declaration: `infixl 8 |*|`, `infixl 2 (<#>)`
+    // (`prefix` is omitted here so local variables named `prefix` stay ordinary identifiers inside blocks.)
+    local_fixity: ($) =>
+      seq(
+        choice("infix", "infixl", "infixr", "infixc", "postfix"),
+        choice($.integer, $.prec_ref_group),
+        field("op", choice($.operator_name, $.dynamic_operator)),
+      ),
 
     // 1ML unified member block: `FormatterGolden :: { validate :: ... }`,
     // `export Counter : CounterSig :: { ... }`, `Fragment :: { ... }`, `Artifact :: { ... }`
@@ -271,7 +286,7 @@ module.exports = grammar({
     // Host interop: `extern f :: (x: T) [E] -> R = go:path.Sym`
     // Quoted qualified names: `extern "Code.run" :: (c: Code<T>). [] -> T = "__stdlib_runcode_run"`
     extern_declaration: ($) =>
-      seq("extern", field("name", choice($.identifier, $.extern_name, $.dotted_name)), "::",
+      seq("extern", field("name", choice($.identifier, $.type_identifier, $.operator_name, $.extern_name, $.dotted_name)), "::",
         paramLists($),
         optional(field("effects", $.effect_row)),
         "->",
@@ -367,8 +382,8 @@ module.exports = grammar({
         "::", ":=", "<-", "|", "=",
         token(choice("<~>", "<|>", "??", "-.", "*.", "/.", "+.", "++", "@", "<+>", "<->",
           "<*>", "<$>", "<<=", "<==", "<>", "=>>", ">>=", "<=<", ">=>", "|>>",
-          // Single-sigil let operator: `(let*)`, `(let+)`, `(let!)`, `(let?)`, etc.
-          /let[*+!?&|$%^~]/)),
+          // Single- and multi-sigil let operators: `(let*)`, `(let?)`, `(let>>=)`, `(let+?)`, etc.
+          /let[*+!?&|$%^~<>][+\-*/%<>=!&|~^?@$#]*/)),
         // dynamic user-defined symbolic operators: `(>>#>)`, `(<+>)`, etc.
         $.dynamic_operator,
         // word operator sections: `(not)`, `(deref)`
@@ -432,6 +447,7 @@ module.exports = grammar({
       choice(
         $._type,
         $.type_constructor,
+        $.type_match,
         repeat1($.type_variant),
         prec(1, seq($._variant_body, repeat1($.type_variant))),
       ),
@@ -639,7 +655,7 @@ module.exports = grammar({
 
     let_statement: ($) =>
       prec.dynamic(1, seq(
-        choice("let", token(/let[*+!?&|$%^~]/), "const"),
+        choice("let", token(/let[*+!?&|$%^~<>][+\-*/%<>=!&|~^?@$#]*/), "const"),
         repeat($.attribute),
         choice(
           seq(
@@ -656,6 +672,20 @@ module.exports = grammar({
 
     ellipsis: ($) => "...",
 
+    // Return type accepted on annotated lambdas `fn (x: T) -> Ret { body }`:
+    // excludes lowercase `type_variable` / `type_application` / `m.t` so bare lambdas
+    // like `fn (p) -> p.x + p.y` and `fn (it) -> f(it.dep.src)` never shift `.` or `(` into `_type`.
+    _anon_return_type: ($) =>
+      choice(
+        $.type_identifier,
+        $.generic_type,
+        $.unit_type,
+        $.tuple_type,
+        $.forall_type,
+        $.local_type,
+        $.mode_type,
+      ),
+
     anonymous_function: ($) =>
       seq(
         optional(repeat1(choice("local", "once"))),
@@ -663,13 +693,15 @@ module.exports = grammar({
         paramLists($),
         optional(field("effects", $.effect_row)),
         "->",
-        // `fn (x: T) -> Ret { body }` — annotated or bare
-        optional(field("return_type", $._type)),
-        field("body", choice(
-          $._expression,
-          $.block,
-          prec.dynamic(2, prec.right(seq(repeat1($._statement), $._expression))),
-        )),
+        // `fn (x: T) -> Ret { body }` — return type only precedes a block body
+        choice(
+          seq(field("return_type", $._anon_return_type), field("body", $.block)),
+          field("body", choice(
+            $._expression,
+            $.block,
+            prec.dynamic(2, prec.right(seq(repeat1($._statement), $._expression))),
+          )),
+        ),
       ),
 
     // ============================ expressions =============================
@@ -799,7 +831,7 @@ module.exports = grammar({
     // identifier on the following line (`let _ = Diag(...)\n  spec`).
     call_expression: ($) =>
       choice(
-        prec.left(PREC.CALL, seq(
+        prec.dynamic(2, prec.left(PREC.CALL, seq(
           field("function", choice(
             $.identifier,
             $.type_identifier,
@@ -816,14 +848,13 @@ module.exports = grammar({
             $.operator_section,
           )),
           repeat1(choice($.argument_list, $.unit)),
-        )),
-        prec.dynamic(-1, prec.left(PREC.CALL, seq(
+        ))),
+        prec.dynamic(1, prec.left(seq(
           field("function", choice(
             $.identifier,
             $.type_identifier,
             $.ufcs_expression,
             $.parenthesized_expression,
-            $.index_expression,
             $.splice_expression,
             $.deref_expression,
             $.poly_variant,
@@ -962,15 +993,18 @@ module.exports = grammar({
       ),
 
     // Block bodies hold statements/expressions plus member declarations
-    // (nested fns in unified blocks, `@entrypoint` attributes).
+    // (nested fns in unified blocks, local fixity overrides, `@entrypoint` attributes,
+    // and optional `;` statement separators for single-line blocks).
     block: ($) => seq("{",
       repeat(choice(
+        ";",
         $._statement,
         $._expression,
         $.function_declaration,
         $.type_declaration,
         $.extern_declaration,
         $.effect_declaration,
+        $.local_fixity,
         $.module_block_declaration,
         $.export_declaration,
         $.export_star_declaration,
@@ -1073,16 +1107,21 @@ module.exports = grammar({
     // ============================ types ===================================
 
     qualified_type: ($) =>
-      seq(choice($.identifier, $.type_identifier), ".", $.type_identifier),
+      choice(
+        seq(choice($.identifier, $.type_identifier), ".", $.type_identifier),
+        prec.dynamic(-1, seq($.identifier, ".", $.identifier)),
+      ),
 
     _type: ($) =>
       choice(
         $.forall_type,
+        $.universe_type,
         $.qualified_type,
         $.type_identifier,
         $.type_variable,
         $.tick_type_variable,
         $.generic_type,
+        $.type_application,
         $.unit_type,
         $.tuple_type,
         $.list_type,
@@ -1092,6 +1131,77 @@ module.exports = grammar({
         $.local_type,
         $.mode_type,
       ),
+
+    // Stage-stratified universe type: `Type@0`, `Type@1`, `Type@k`
+    // Single token so bare `Type` stays a normal `type_identifier`.
+    universe_type: ($) => token(/Type@([0-9]+|[a-z_][a-zA-Z0-9_]*)/),
+
+    // Type-level match projection: `type Map<F, Ts> = match Ts { | () -> () | (H, ..T) -> (F<H>, ..Map<F, T>) }`
+    type_match: ($) =>
+      seq(
+        "match",
+        field("scrutinee", $._type),
+        "{",
+        repeat1($.type_match_arm),
+        "}",
+      ),
+
+    type_match_arm: ($) =>
+      seq("|", field("pattern", $._type), "->", field("body", choice($.union_type, $._type))),
+
+    // Type-level union inside type projections: `H | UnionOf<T>`
+    // Restricted to atomic non-arrow types so a following `| (H, ..T) -> ...` match arm is never swallowed.
+    _union_atom: ($) =>
+      choice(
+        $.type_identifier,
+        $.type_variable,
+        $.generic_type,
+        $.unit_type,
+        $.qualified_type,
+      ),
+
+    union_type: ($) =>
+      prec.left(PREC.OR, seq($._union_atom, repeat1(seq("|", $._union_atom)))),
+
+    // Stage-0 type-computing function application: `choose_ty(b)`, `ntuple_ty(S(S(Z)), Int)`, `NatAdd.op(...)`
+    type_application: ($) =>
+      prec.dynamic(-2, prec(PREC.CALL, seq(
+        field("function", choice($.identifier, seq(choice($.identifier, $.type_identifier), ".", $.identifier))),
+        "(",
+        commaSep($._dep_atom),
+        ")",
+      ))),
+
+    // Tiny non-recursive-over-_type dependent term atoms for `Eq<add(a, S(b)), a>`, `P<k + 1>`, `NatAdd.empty`
+    dep_member: ($) => seq($.type_identifier, ".", $.identifier),
+
+    _dep_atom: ($) =>
+      choice(
+        $.type_identifier,
+        $.type_variable,
+        $.qualified_type,
+        $.dep_member,
+        $.integer,
+        $.boolean,
+        $.dep_ctor_call,
+        $.type_application,
+        $.type_term_add,
+      ),
+
+    dep_ctor_call: ($) =>
+      prec(PREC.CALL, seq(
+        field("constructor", $.type_identifier),
+        "(",
+        commaSep($._dep_atom),
+        ")",
+      )),
+
+    type_term_add: ($) =>
+      prec.left(PREC.ADD, seq(
+        choice($.type_variable, $.integer),
+        choice("+", "-"),
+        choice($.type_variable, $.integer),
+      )),
 
     // Rank-N polymorphic type: `forall A. A -> A`, `forall A B. (A -> B) -> F<A> -> F<B>`
     forall_type: ($) =>
@@ -1125,25 +1235,48 @@ module.exports = grammar({
     type_identifier: ($) => /[A-Z][a-zA-Z0-9_]*/,
 
     generic_type: ($) =>
-      prec(PREC.CALL, seq(field("constructor", $.type_identifier), "<", commaSep($._type), ">")),
+      prec(PREC.CALL, seq(
+        field("constructor", $.type_identifier),
+        "<",
+        commaSep(choice($._type, $.dep_member, $.integer, $.boolean, $.dep_ctor_call, $.type_term_add)),
+        ">",
+      )),
 
     unit_type: ($) => "Unit",
 
-    tuple_type: ($) => choice($.unit, prec(0, seq("(", commaSep($._type), ")"))),
+    type_spread: ($) => seq("..", $._type),
+
+    tuple_type: ($) => choice(
+      $.unit,
+      prec(0, seq("(", commaSep($._type), ")")),
+      prec(1, seq("(", commaSep1($.string), ")")),
+      prec(1, seq("(", $._type, ",", $.type_spread, ")")),
+    ),
 
     list_type: ($) => prec(PREC.CALL, seq(field("elem", $._type), "list")),
 
     effect_arrow_type: ($) =>
-      prec.right(
-        PREC.ASSIGN,
-        seq(
-          // Multi-group inputs: `(compute: (Int) (List<Int>) -> Int)`
-          repeat(prec(-1, seq("(", commaSep($._type), ")"))),
-          optional($._type),
+      choice(
+        // Dependent Pi-type with named param groups: `(a: t) (b: t) [] -> Eq<...>`
+        // Kept at prec(0) < parameter_list prec(1) so `f :: (x: T) [] -> R` stays a function_declaration.
+        prec.right(0, seq(
+          repeat1(prec(0, seq("(", field("name", $.identifier), ":", field("type", $._type), ")"))),
           optional(field("effects", $.effect_row)),
           "->",
           field("return", $._type),
           optional(field("return_effects", $.effect_row)),
+        )),
+        prec.right(
+          PREC.ASSIGN,
+          seq(
+            // Multi-group inputs: `(compute: (Int) (List<Int>) -> Int)`
+            repeat(prec(-1, seq("(", commaSep($._type), ")"))),
+            optional($._type),
+            optional(field("effects", $.effect_row)),
+            "->",
+            field("return", $._type),
+            optional(field("return_effects", $.effect_row)),
+          ),
         ),
       ),
 

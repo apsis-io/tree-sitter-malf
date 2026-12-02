@@ -1310,3 +1310,253 @@ f :: (x: Int) [] -> Char {
             pattern: (pattern
               (wildcard_pattern))
             body: (char)))))))
+
+================================================================================
+Dependent types, universes, type projections, operator externs, and local fixity
+================================================================================
+
+export extern (+) :: (a: Int) (b: Int) [] -> Int = velocity:op/add_int
+export extern Proj :: (fwd: A -> B) (bwd: B -> A) [] -> C = velocity:vm/proj_make
+
+type UnionOf<Ts> = match Ts {
+  | () -> Never
+  | (H, ..T) -> H | UnionOf<T>
+}
+type PointXZ = Pick<Point3D, ("x", "z")>
+
+type CommMonoid = {
+  type t,
+  assoc: (a: t) (b: t) (c: t) [] -> Eq<op(op(a, b), c), op(a, op(b, c))>
+}
+
+(let>>=) :: (m: Option<A>) (f: A -> Option<B>) -> Option<B> {
+  match m { | Some(x) -> f(x) | None -> None }
+}
+
+demo :: (m: CommMonoid) (a: m.t) [] -> Eq<m.op(a, m.empty), NatAdd.empty> {
+  let _u0: Type@0 = Type
+  let x: choose_ty(true) = { let v = 1; v }
+  let p = {
+    infixl 8 |*|
+    let (|*|) = fn (l: Int) (r: Int) -> l * r
+    let>>= y = Some(x |*| 2)
+    Some(y)
+  }
+  Refl
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (export_declaration
+      decl: (extern_declaration
+        name: (operator_name)
+        (parameter_list
+          name: (identifier)
+          type: (type_identifier))
+        (parameter_list
+          name: (identifier)
+          type: (type_identifier))
+        effects: (effect_row)
+        return_type: (type_identifier)
+        target: (extern_target
+          (import_uri)))))
+  (declaration
+    (export_declaration
+      decl: (extern_declaration
+        name: (type_identifier)
+        (parameter_list
+          name: (identifier)
+          type: (effect_arrow_type
+            (type_identifier)
+            return: (type_identifier)))
+        (parameter_list
+          name: (identifier)
+          type: (effect_arrow_type
+            (type_identifier)
+            return: (type_identifier)))
+        effects: (effect_row)
+        return_type: (type_identifier)
+        target: (extern_target
+          (import_uri)))))
+  (declaration
+    (type_declaration
+      name: (type_identifier)
+      (type_parameters
+        (type_identifier))
+      value: (type_value
+        (type_match
+          scrutinee: (type_identifier)
+          (type_match_arm
+            pattern: (tuple_type
+              (unit))
+            body: (type_identifier))
+          (type_match_arm
+            pattern: (tuple_type
+              (type_identifier)
+              (type_spread
+                (type_identifier)))
+            body: (union_type
+              (type_identifier)
+              (generic_type
+                constructor: (type_identifier)
+                (type_identifier))))))))
+  (declaration
+    (type_declaration
+      name: (type_identifier)
+      value: (type_value
+        (generic_type
+          constructor: (type_identifier)
+          (type_identifier)
+          (tuple_type
+            (string)
+            (string))))))
+  (declaration
+    (type_declaration
+      name: (type_identifier)
+      value: (type_value
+        (record_type
+          type_member: (identifier)
+          name: (identifier)
+          type: (effect_arrow_type
+            name: (identifier)
+            type: (type_variable
+              (identifier))
+            name: (identifier)
+            type: (type_variable
+              (identifier))
+            name: (identifier)
+            type: (type_variable
+              (identifier))
+            effects: (effect_row)
+            return: (generic_type
+              constructor: (type_identifier)
+              (type_application
+                function: (identifier)
+                (type_application
+                  function: (identifier)
+                  (type_variable
+                    (identifier))
+                  (type_variable
+                    (identifier)))
+                (type_variable
+                  (identifier)))
+              (type_application
+                function: (identifier)
+                (type_variable
+                  (identifier))
+                (type_application
+                  function: (identifier)
+                  (type_variable
+                    (identifier))
+                  (type_variable
+                    (identifier))))))))))
+  (declaration
+    (function_declaration
+      name: (operator_name)
+      (parameter_list
+        name: (identifier)
+        type: (generic_type
+          constructor: (type_identifier)
+          (type_identifier)))
+      (parameter_list
+        name: (identifier)
+        type: (effect_arrow_type
+          (type_identifier)
+          return: (generic_type
+            constructor: (type_identifier)
+            (type_identifier))))
+      return_type: (generic_type
+        constructor: (type_identifier)
+        (type_identifier))
+      body: (block
+        (match_expression
+          scrutinee: (identifier)
+          (match_arm
+            pattern: (pattern
+              (constructor_pattern
+                constructor: (type_identifier)
+                (pattern
+                  (identifier))))
+            body: (call_expression
+              function: (identifier)
+              (argument_list
+                (identifier))))
+          (match_arm
+            pattern: (pattern
+              (type_identifier))
+            body: (type_identifier))))))
+  (declaration
+    (function_declaration
+      name: (identifier)
+      (parameter_list
+        name: (identifier)
+        type: (type_identifier))
+      (parameter_list
+        name: (identifier)
+        type: (qualified_type
+          (identifier)
+          (identifier)))
+      effects: (effect_row)
+      return_type: (generic_type
+        constructor: (type_identifier)
+        (type_application
+          function: (identifier)
+          function: (identifier)
+          (type_variable
+            (identifier))
+          (qualified_type
+            (identifier)
+            (identifier)))
+        (dep_member
+          (type_identifier)
+          (identifier)))
+      body: (block
+        (let_statement
+          name: (identifier)
+          annotation: (universe_type)
+          value: (type_identifier))
+        (let_statement
+          name: (identifier)
+          annotation: (type_application
+            function: (identifier)
+            (boolean))
+          value: (block
+            (let_statement
+              name: (identifier)
+              value: (integer))
+            (identifier)))
+        (let_statement
+          name: (identifier)
+          value: (block
+            (local_fixity
+              (integer)
+              op: (dynamic_operator))
+            (let_statement
+              name: (operator_name
+                (dynamic_operator))
+              value: (anonymous_function
+                (parameter_list
+                  name: (identifier)
+                  type: (type_identifier))
+                (parameter_list
+                  name: (identifier)
+                  type: (type_identifier))
+                body: (binary_expression
+                  (identifier)
+                  (identifier))))
+            (let_statement
+              name: (identifier)
+              value: (call_expression
+                function: (type_identifier)
+                (argument_list
+                  (dynamic_binary_expression
+                    left: (identifier)
+                    op: (dynamic_operator)
+                    right: (integer)))))
+            (call_expression
+              function: (type_identifier)
+              (argument_list
+                (identifier)))))
+        (type_identifier)))))
