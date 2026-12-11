@@ -48,6 +48,7 @@ module.exports = grammar({
     [$.constraint_block, $.block, $.record_literal],
     [$.function_declaration, $.index_target],
     [$._expression, $.negative_integer],
+    [$._expression, $.negative_float],
     [$.record_literal, $.block, $._expression],
     [$.function_declaration, $.module_block_declaration, $._expression],
     [$.argument_list, $.tuple_expression],
@@ -121,6 +122,8 @@ module.exports = grammar({
     [$._type, $._dep_atom],
     [$._type, $._union_atom],
     [$._anon_return_type, $._expression],
+    [$._anon_return_type, $.index_target],
+    [$._anon_return_type, $._expression, $.index_target],
   ],
 
   extras: ($) => [/\s/, $.comment_line, $.comment_block],
@@ -286,7 +289,10 @@ module.exports = grammar({
     // Host interop: `extern f :: (x: T) [E] -> R = go:path.Sym`
     // Quoted qualified names: `extern "Code.run" :: (c: Code<T>). [] -> T = "__stdlib_runcode_run"`
     extern_declaration: ($) =>
-      seq("extern", field("name", choice($.identifier, $.type_identifier, $.operator_name, $.extern_name, $.dotted_name)), "::",
+      seq("extern", field("name", choice($.identifier, $.type_identifier, $.operator_name, $.extern_name, $.dotted_name)),
+        optional(field("type_params", $.type_parameters)),
+        "::",
+        optional(field("type_params", $.type_parameters)),
         paramLists($),
         optional(field("effects", $.effect_row)),
         "->",
@@ -356,6 +362,7 @@ module.exports = grammar({
         field("name", choice($.identifier, $.operator_name, $.dotted_name, $.type_identifier)),
         optional(field("type_params", $.type_parameters)),
         "::",
+        optional(field("type_params", $.type_parameters)),
         paramLists($),
         optional(field("effects", $.effect_row)),
         "->",
@@ -399,7 +406,7 @@ module.exports = grammar({
           "(",
           commaSep(
             choice(
-              seq(repeat($.attribute), optional("local"), field("name", choice($.identifier, $.type_identifier)), ":", field("type", $._type), optional(seq("where", field("constraints", choice($.constraint_block, $._expression))))),
+              seq(repeat($.attribute), optional("local"), optional(".."), field("name", choice($.identifier, $.type_identifier)), ":", field("type", $._type), optional(seq("where", field("constraints", choice($.constraint_block, $._expression))))),
               field("type", $._type),
             ),
           ),
@@ -470,7 +477,7 @@ module.exports = grammar({
     record_type: ($) =>
       seq("{",
         repeat(seq($._record_type_member, ",")),
-        optional($._record_type_member),
+        optional(choice($._record_type_member, "..")),
         optional(","),
         optional(seq("|", field("extend", $._type))),
         "}"),
@@ -642,14 +649,14 @@ module.exports = grammar({
             optional(seq("as", field("alias", choice("*", $.identifier, $.type_identifier)))),
             optional("from"),
             field("path", choice($.import_uri, $.string, $.identifier))),
-          seq("{", commaSep(field("item", choice($.identifier, $.type_identifier))), "}",
+          seq("{", commaSep(field("item", choice($.identifier, $.type_identifier, $.operator_name))), "}",
             optional(seq("as", field("alias", choice("*", $.identifier, $.type_identifier)))),
             optional("from"),
             field("path", choice($.import_uri, $.string, $.identifier))),
         ))),
 
     import_uri: ($) => token(choice(
-      /[a-z][a-zA-Z0-9_]*(\.[a-z][a-zA-Z0-9_]*)*:[A-Za-z0-9_./#@-]+/,
+      /[a-z][a-zA-Z0-9_]*(\.[a-z][a-zA-Z0-9_]*)*:[A-Za-z0-9_./#@-]+(,[A-Za-z0-9_./#@-]+)*/,
       /\.?\.\/[A-Za-z0-9_./-]+/,
     )),
 
@@ -687,20 +694,33 @@ module.exports = grammar({
       ),
 
     anonymous_function: ($) =>
-      seq(
-        optional(repeat1(choice("local", "once"))),
-        "fn",
-        paramLists($),
-        optional(field("effects", $.effect_row)),
-        "->",
-        // `fn (x: T) -> Ret { body }` — return type only precedes a block body
-        choice(
-          seq(field("return_type", $._anon_return_type), field("body", $.block)),
-          field("body", choice(
-            $._expression,
-            $.block,
-            prec.dynamic(2, prec.right(seq(repeat1($._statement), $._expression))),
-          )),
+      choice(
+        seq(
+          optional(repeat1(choice("local", "once"))),
+          "fn",
+          choice(
+            paramLists($),
+            repeat1(field("param", $.identifier)),
+          ),
+          optional(field("effects", $.effect_row)),
+          "->",
+          // `fn (x: T) [E] -> Ret [W] { body }` — return type only precedes a block body
+          choice(
+            seq(field("return_type", $._anon_return_type), optional(field("return_effects", $.effect_row)), field("body", $.block)),
+            field("body", choice(
+              $._expression,
+              $.block,
+              prec.dynamic(2, prec.right(seq(repeat1($._statement), $._expression))),
+            )),
+          ),
+        ),
+        // Brace-body lambda without `->`: `fn(dst: Int, src: Int) { ... }`
+        seq(
+          optional(repeat1(choice("local", "once"))),
+          "fn",
+          paramLists($),
+          optional(field("effects", $.effect_row)),
+          field("body", $.block),
         ),
       ),
 
@@ -792,7 +812,10 @@ module.exports = grammar({
       /[0-9]+/,
       /"[^"]*"/,
     )),
-    splice_expression: ($) => seq("$(", $._expression, ")"),
+    splice_expression: ($) => choice(
+      seq("$(", $._expression, ")"),
+      prec.right(PREC.CALL, seq("$", $._expression)),
+    ),
 
     // Record functional update (`base with { field: val, a.b = val }`)
     // and in-place record mutation (`base <- with { field: val, a.b = val }`).
@@ -1050,6 +1073,8 @@ module.exports = grammar({
         $.boolean,
         $.integer,
         $.negative_integer,
+        $.float,
+        $.negative_float,
         $.char,
         $.string,
         $.raw_string,
@@ -1069,7 +1094,7 @@ module.exports = grammar({
     record_pattern: ($) =>
       seq(
         "{",
-        commaSep(choice($.record_pattern_field, "..")),
+        commaSep(choice($.record_pattern_field, $.rest_pattern)),
         optional(","),
         "}",
       ),
@@ -1087,20 +1112,29 @@ module.exports = grammar({
 
     wildcard_pattern: ($) => "_",
     negative_integer: ($) => seq("-", $.integer),
+    negative_float: ($) => seq("-", $.float),
     // `[a, b]`, `[h, ..t]`, `[..init, last]`, `[first, ..mid, last]`, `[..]`
     list_pattern: ($) => seq("[", commaSep(choice($.rest_pattern, $.pattern)), optional(","), "]"),
     rest_pattern: ($) => prec.right(seq("..", optional(field("rest", $.pattern)))),
     typed_pattern: ($) =>
       prec(PREC.UNARY, seq("(", field("pat", $.pattern), ":", field("type", $._type), ")")),
     constructor_pattern: ($) =>
-      seq(
-        field("constructor", choice(
-          $.type_identifier,
-          seq(choice($.identifier, $.type_identifier), ".", $.type_identifier),
-        )),
-        optional(choice(
-          seq("(", commaSep($.pattern), ")"),
-          repeat1(field("arg", choice($.identifier, $.wildcard_pattern, $.string, $.integer, $.boolean))),
+      choice(
+        seq(
+          field("constructor", choice(
+            $.type_identifier,
+            seq(choice($.identifier, $.type_identifier), ".", $.type_identifier),
+          )),
+          optional(choice(
+            seq("(", commaSep($.pattern), ")"),
+            repeat1(field("arg", choice($.identifier, $.wildcard_pattern, $.string, $.integer, $.boolean))),
+          )),
+        ),
+        prec.dynamic(-1, seq(
+          field("constructor", $.identifier),
+          "(",
+          commaSep($.pattern),
+          ")",
         )),
       ),
 
@@ -1130,6 +1164,7 @@ module.exports = grammar({
         $.block_type,
         $.local_type,
         $.mode_type,
+        $.string,
       ),
 
     // Stage-stratified universe type: `Type@0`, `Type@1`, `Type@k`
@@ -1236,7 +1271,7 @@ module.exports = grammar({
 
     generic_type: ($) =>
       prec(PREC.CALL, seq(
-        field("constructor", $.type_identifier),
+        field("constructor", choice($.type_identifier, $.qualified_type)),
         "<",
         commaSep(choice($._type, $.dep_member, $.integer, $.boolean, $.dep_ctor_call, $.type_term_add)),
         ">",

@@ -1035,7 +1035,8 @@ test "modern syntax" {
               (record_pattern_field
                 name: (identifier)
                 pattern: (pattern
-                  (identifier)))))
+                  (identifier)))
+              (rest_pattern)))
           value: (identifier))
         (let_statement
           name: (identifier)
@@ -1105,7 +1106,8 @@ test "modern syntax" {
                   pattern: (pattern
                     (integer)))
                 (record_pattern_field
-                  name: (identifier))))
+                  name: (identifier))
+                (rest_pattern)))
             body: (binary_expression
               (binary_expression
                 (identifier)
